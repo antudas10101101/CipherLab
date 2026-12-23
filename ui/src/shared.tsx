@@ -25,7 +25,10 @@ export function to64(raw: Uint8Array) {
   return btoa(s)
 }
 export function from64(str: string) {
-  return Uint8Array.from(atob(str), (c) => c.charCodeAt(0))
+  const raw = atob(str)
+  const data = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i)
+  return data
 }
 export function download(data: BlobPart, filename: string) {
   const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }))
@@ -36,6 +39,14 @@ export function download(data: BlobPart, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
 export async function api<T = Result>(name: string, body?: object, signal?: AbortSignal): Promise<T> {
+  if (
+    body &&
+    'password' in body &&
+    typeof body.password === 'string' &&
+    bytes(body.password).length > 1024
+  ) {
+    throw new Error('Use a passphrase of at most 1,024 UTF-8 bytes.')
+  }
   const res = await fetch('/api/' + name, {
     method: body ? 'POST' : 'GET',
     cache: 'no-store',
@@ -125,7 +136,10 @@ export function Modal({
     <dialog
       ref={ref}
       aria-label={title}
-      onCancel={close}
+      onCancel={(event) => {
+        event.preventDefault()
+        close()
+      }}
       onClick={(e) => {
         if (e.target === ref.current) close()
       }}
@@ -222,6 +236,18 @@ export function Secret({
   disabled?: boolean
 }) {
   const [show, toggle] = useState(false)
+  useEffect(() => {
+    if (!value || disabled) toggle(false)
+  }, [value, disabled])
+  useEffect(() => {
+    const hide = () => toggle(false)
+    document.addEventListener('visibilitychange', hide)
+    window.addEventListener('pagehide', hide)
+    return () => {
+      document.removeEventListener('visibilitychange', hide)
+      window.removeEventListener('pagehide', hide)
+    }
+  }, [])
   return (
     <div className="field">
       <label>
@@ -233,13 +259,16 @@ export function Secret({
           disabled={disabled}
           onChange={(e) => set(e.target.value)}
           autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
           spellCheck={false}
-          maxLength={1024}
+          aria-invalid={bytes(value).length > 1024}
         />
       </label>
       <button
         className="icon"
         aria-label={show ? 'Hide passphrase' : 'Show passphrase'}
+        disabled={disabled || !value}
         onClick={() => toggle(!show)}
       >
         {show ? <EyeOff size={17} /> : <Eye size={17} />}
@@ -251,11 +280,13 @@ export function FileBox({
   file,
   set,
   accept,
+  maxSize = '16 MiB',
   disabled,
 }: {
   file: File | null
   set: (f: File | null) => void
   accept?: string
+  maxSize?: string
   disabled?: boolean
 }) {
   return (
@@ -269,7 +300,7 @@ export function FileBox({
     >
       {file ? <FileCheck2 size={26} /> : <FileUp size={26} />}
       <strong>{file ? file.name : 'Choose a file or drop it here'}</strong>
-      <small>{file ? file.size.toLocaleString() + ' bytes · Choose another' : 'Up to 16 MiB'}</small>
+      <small>{file ? file.size.toLocaleString() + ' bytes · Choose another' : 'Up to ' + maxSize}</small>
       <input
         type="file"
         accept={accept}

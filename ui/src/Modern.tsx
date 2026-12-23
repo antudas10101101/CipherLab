@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import {
   KeyRound,
   LockKeyhole,
@@ -48,7 +48,7 @@ const modes: [React.ReactNode, React.ReactNode] = [
 const empty = { private: '', public: '' }
 export type Keys = { rsa: Pair; ed25519: Pair }
 export const emptyKeys: Keys = { rsa: empty, ed25519: empty }
-export type KeyProps = { keys: Keys; setKeys: (keys: Keys) => void }
+export type KeyProps = { keys: Keys; setKeys: React.Dispatch<React.SetStateAction<Keys>> }
 const advice =
   'Use a unique passphrase and keep a separate backup. Lost passphrases cannot be recovered.'
 
@@ -115,6 +115,9 @@ function Aes({ files }: { files: boolean }) {
           <label>
             {decrypt ? 'Ciphertext (Base64)' : 'Plaintext'}
             <textarea
+              autoCapitalize="none"
+              autoCorrect="off"
+              autoComplete="off"
               placeholder={decrypt ? 'Paste a CipherLab envelope' : 'Enter your message'}
               disabled={task.busy}
               spellCheck={false}
@@ -235,7 +238,18 @@ function KeyBox({
     [check, setCheck] = useState(''),
     [file, choose] = useState<File | null>(null)
   const label = kind === 'rsa' ? 'RSA-3072' : 'Ed25519'
+  const [keyWarning, warn] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  const start = () => {
+    request.current?.abort()
+    request.current = new AbortController()
+    warn('')
+    return request.current.signal
+  }
   const clear = () => {
+    request.current?.abort()
+    warn('')
     show('')
     setPassword('')
     setCheck('')
@@ -248,17 +262,27 @@ function KeyBox({
       !window.confirm('Replace the current keys? Save the private key first if you need it again.')
     )
       return
-    set(await api<Pair>('keys', { kind }))
+    const signal = start()
+    const result = await api<Pair>('keys', { kind }, signal)
+    if (!signal.aborted) set(result)
+  }
+  async function savePublic() {
+    const signal = start()
+    const result = await api('export-public', { kind, pem: pair.public }, signal)
+    if (!signal.aborted) download(result.text, kind + '.public.pem')
   }
   async function submit() {
+    const signal = start()
     if (dialog === 'export') {
       if (password !== check) throw new Error('Passphrases must match.')
-      const result = await api('aes', { password, data: pair.private })
+      const result = await api('aes', { password, data: pair.private }, signal)
+      if (signal.aborted) return
       download(from64(result.text), kind + '.private.clab')
     } else {
       if (!file || file.size > 16384) throw new Error('Choose a small encrypted private key file.')
       const data = await read64(file)
-      const result = await api<Pair>('import', { kind, password, data })
+      const result = await api<Pair>('import', { kind, password, data }, signal)
+      if (signal.aborted) return
       if (
         (pair.public || pair.private) &&
         !window.confirm('Replace the current keys with the imported pair?')
@@ -281,15 +305,33 @@ function KeyBox({
       <label>
         Public key (PEM)
         <textarea
+          autoCapitalize="none"
+          autoCorrect="off"
           className="pem"
           autoComplete="off"
+          readOnly={!!pair.private}
           disabled={disabled || task.busy}
           value={pair.public}
           placeholder="Generate a pair or paste a public key"
           spellCheck={false}
-          onChange={(e) => set({ ...pair, public: e.target.value })}
+          onChange={(e) => {
+            const value = e.target.value
+            const privateKey = /PRIVATE KEY/i.test(value)
+            const tooLong = value.length > 8192
+            task.clear()
+            warn(
+              privateKey
+                ? 'Paste a public PEM only. Use Load private key for encrypted keys.'
+                : tooLong
+                  ? 'Public keys must fit within 8,192 characters.'
+                  : '',
+            )
+            set({ private: '', public: privateKey || tooLong ? '' : value })
+          }}
         />
       </label>
+      <Alert>{keyWarning}</Alert>
+      {pair.private && <small>Clear the pair before pasting another public key.</small>}
       <div className="line">
         <small>{pair.private ? 'Private key loaded' : 'No private key loaded'}</small>
         <button
@@ -308,15 +350,15 @@ function KeyBox({
       </div>
       <button
         className="secondary"
-        disabled={disabled || !pair.public}
-        onClick={() => download(pair.public, kind + '.public.pem')}
+        disabled={disabled || task.busy || !pair.public}
+        onClick={() => task.run(savePublic)}
       >
         <Download size={16} />
         Save public key
       </button>
       <button
         className="secondary"
-        disabled={disabled || !pair.private}
+        disabled={disabled || task.busy || !pair.private}
         onClick={() => {
           clear()
           show('export')
@@ -345,14 +387,18 @@ function KeyBox({
           }}
         >
           <div className="stack">
-            {dialog === 'import' && <FileBox file={file} set={choose} accept=".clab" />}
+            {dialog === 'import' && (
+              <FileBox file={file} set={choose} accept=".clab" disabled={task.busy} maxSize="16 KiB" />
+            )}
             <Secret
+              disabled={task.busy}
               value={password}
               set={setPassword}
               hint={dialog === 'import' ? 'Key passphrase' : undefined}
             />
             {dialog === 'export' && (
               <Secret
+                disabled={task.busy}
                 value={check}
                 set={setCheck}
                 label="Confirm passphrase"
@@ -385,6 +431,7 @@ function Asymmetric({ keys, setKeys, sign }: { sign: boolean } & KeyProps) {
     task.clear()
   }
   async function go() {
+    if (Array.from(data).length > 100000) throw new Error('Use up to 100,000 characters.')
     const pem = usesPrivate ? pair.private : pair.public
     if (!pem)
       throw new Error(
@@ -413,7 +460,9 @@ function Asymmetric({ keys, setKeys, sign }: { sign: boolean } & KeyProps) {
         <label>
           {op === 'decrypt' ? 'Ciphertext (Base64)' : 'Message'}
           <textarea
-            maxLength={100000}
+            autoCapitalize="none"
+            autoCorrect="off"
+            autoComplete="off"
             disabled={task.busy}
             placeholder={op === 'decrypt' ? 'Paste an encrypted message' : 'Enter your message'}
             spellCheck={false}
@@ -428,6 +477,10 @@ function Asymmetric({ keys, setKeys, sign }: { sign: boolean } & KeyProps) {
           <label>
             Signature (Base64)
             <textarea
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="off"
               className="short"
               value={sig}
               disabled={task.busy}
@@ -482,7 +535,7 @@ function Asymmetric({ keys, setKeys, sign }: { sign: boolean } & KeyProps) {
         pair={pair}
         disabled={task.busy}
         set={(p) => {
-          setKeys({ ...keys, [kind]: p })
+          setKeys((current) => ({ ...current, [kind]: p }))
           clear()
         }}
       />
@@ -624,6 +677,9 @@ export function Hashes() {
             <label>
               Text (UTF-8)
               <textarea
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
                 disabled={task.busy}
                 value={input}
                 spellCheck={false}

@@ -2,6 +2,8 @@
 
 from string import ascii_uppercase as ABC
 
+from . import InputError
+
 DEFAULTS = {
     "caesar": "3",
     "vigenere": "LEMON",
@@ -17,7 +19,7 @@ def letters(s: str) -> str:
 
 def number(key, low, high):
     if not key.isascii() or not key.isdigit() or not low <= int(key) <= high:
-        raise ValueError(f"Choose a number between {low} and {high}.")
+        raise InputError(f"Choose a number between {low} and {high}.")
     return int(key)
 
 
@@ -26,7 +28,7 @@ def shift(text, key, decrypt, caesar):
         shifts = [number(key, 0, 25)]
     else:
         if not key or not key.isascii() or not key.isalpha():
-            raise ValueError("Use a keyword with letters A–Z only.")
+            raise InputError("Use a keyword with letters A–Z only.")
         shifts = [ABC.index(c) for c in key.upper()]
     steps, out = [], []
     for c in text:
@@ -43,11 +45,11 @@ def shift(text, key, decrypt, caesar):
 
 def playfair(text, key, decrypt):
     if not letters(key):
-        raise ValueError("Enter a key containing at least one A–Z letter.")
+        raise InputError("Enter a key containing at least one A–Z letter.")
     square = "".join(dict.fromkeys((letters(key) + ABC).replace("J", "I")))
     msg = letters(text).replace("J", "I")
     if decrypt and len(msg) % 2:
-        raise ValueError("Playfair ciphertext needs an even number of letters.")
+        raise InputError("Playfair ciphertext needs an even number of letters.")
     d = -1 if decrypt else 1
     i, steps = 0, []
     while i < len(msg):
@@ -102,7 +104,7 @@ REFLECTOR = "YRUHQSLDPXNGOKMIEBFZCWVJAT"
 
 def enigma(text, key):
     if len(letters(key)) != 3 or len(key) != 3:
-        raise ValueError("Enter three starting rotor letters, for example AAA.")
+        raise InputError("Enter three starting rotor letters, for example AAA.")
     pos = [ABC.index(c) for c in key.upper()]
     out, steps = [], []
     for c in text:
@@ -136,10 +138,10 @@ def enigma(text, key):
 
 def transform(algorithm: str, text: str, key: str | None = None, decrypt: bool = False):
     if algorithm not in DEFAULTS:
-        raise ValueError("Unknown algorithm.")
+        raise InputError("Unknown algorithm.")
     key = DEFAULTS[algorithm] if key is None else key
     if len(key) > 64:
-        raise ValueError("Use a key of up to 64 characters.")
+        raise InputError("Use a key of up to 64 characters.")
     if algorithm in ("caesar", "vigenere"):
         return shift(text, key, decrypt, algorithm == "caesar")
     if algorithm == "playfair":

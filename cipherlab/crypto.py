@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
+from . import InputError
+
 MAGIC = b"CLAB\x01"
 OVERHEAD = len(MAGIC) + 16 + 12 + 16
 LIMIT = 16 * 1024 * 1024
@@ -25,15 +27,19 @@ def encode(data: bytes) -> str:
 
 
 def decode(value: str) -> bytes:
+    value = value.strip()
     try:
-        return base64.b64decode(value.strip(), validate=True)
+        raw = base64.b64decode(value, validate=True)
     except ValueError:
-        raise ValueError("Enter valid Base64 data.") from None
+        raise InputError("Enter valid Base64 data.") from None
+    if encode(raw) != value:
+        raise InputError("Enter valid Base64 data.")
+    return raw
 
 
 def derive(password: str, salt: bytes) -> bytes:
     if not password or len(password.encode()) > 1024:
-        raise ValueError("Use a passphrase between 1 and 1,024 UTF-8 bytes.")
+        raise InputError("Use a passphrase between 1 and 1,024 UTF-8 bytes.")
     with KDF_SLOTS:
         return Argon2id(salt=salt, length=32, iterations=3, lanes=4, memory_cost=65536).derive(
             password.encode()
@@ -42,7 +48,7 @@ def derive(password: str, salt: bytes) -> bytes:
 
 def seal(data: bytes, password: str) -> bytes:
     if len(password) < 12:
-        raise ValueError("Choose a passphrase of at least 12 characters.")
+        raise InputError("Choose a passphrase of at least 12 characters.")
     salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
     header = MAGIC + salt + nonce
     return header + AESGCM(derive(password, salt)).encrypt(nonce, data, header)
@@ -50,27 +56,27 @@ def seal(data: bytes, password: str) -> bytes:
 
 def unseal(data: bytes, password: str) -> bytes:
     if not data.startswith(MAGIC) or len(data) < OVERHEAD:
-        raise ValueError("Expected a complete CipherLab v1 envelope.")
+        raise InputError("Expected a complete CipherLab v1 envelope.")
     start = len(MAGIC)
     header = data[: start + 28]
     key = derive(password, header[start : start + 16])
     try:
         return AESGCM(key).decrypt(header[-12:], data[len(header) :], header)
     except InvalidTag:
-        raise ValueError(
+        raise InputError(
             "Authentication failed. Check the passphrase and the encrypted data."
         ) from None
 
 
 def digest(data: bytes, algo: str, expected: str = "") -> dict:
     if algo not in ("sha256", "sha512"):
-        raise ValueError("Choose SHA-256 or SHA-512.")
+        raise InputError("Choose SHA-256 or SHA-512.")
     actual = hashlib.new(algo, data).hexdigest()
     reference = expected.strip().lower()
     if reference and (
         len(reference) != len(actual) or any(c not in string.hexdigits for c in reference)
     ):
-        raise ValueError(f"Expected {len(actual)} hexadecimal characters.")
+        raise InputError(f"Expected {len(actual)} hexadecimal characters.")
     return {"text": actual, "match": hmac.compare_digest(actual, reference) if reference else None}
 
 
@@ -86,7 +92,7 @@ def make_password(length=24, upper=True, lower=True, numbers=True, symbols=True)
         if use
     ]
     if not groups or not 12 <= length <= 128:
-        raise ValueError("Choose at least one group and a length between 12 and 128.")
+        raise InputError("Choose at least one group and a length between 12 and 128.")
     pool = "".join(groups)
     while True:
         password = "".join(secrets.choice(pool) for _ in range(length))
@@ -100,7 +106,11 @@ def keypair(kind: str) -> dict:
     elif kind == "ed25519":
         private = ed25519.Ed25519PrivateKey.generate()
     else:
-        raise ValueError("Unknown key type.")
+        raise InputError("Unknown key type.")
+    return _serialize_pair(private)
+
+
+def _serialize_pair(private) -> dict:
     return {
         "private": private.private_bytes(
             ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()
@@ -112,6 +122,8 @@ def keypair(kind: str) -> dict:
 
 
 def load_key(pem, kind, private):
+    if kind not in ("rsa", "ed25519"):
+        raise InputError("Unknown key type.")
     try:
         if private:
             key = ser.load_pem_private_key(pem.encode(), password=None)
@@ -124,7 +136,25 @@ def load_key(pem, kind, private):
         return key
     except (ValueError, TypeError):
         side = "private" if private else "public"
-        raise ValueError(f"Provide a valid {kind.upper()} {side} key in PEM format.") from None
+        raise InputError(f"Provide a valid {kind.upper()} {side} key in PEM format.") from None
+
+
+def export_public(kind: str, pem: str) -> str:
+    """Serialize only the validated public part, never the original pasted text."""
+    key = load_key(pem, kind, False)
+    return key.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def _oaep():
+    return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+
+
+def rsa_decrypt(data: bytes, pem: str) -> bytes:
+    key = load_key(pem, "rsa", True)
+    try:
+        return key.decrypt(decode(data.decode("ascii")), _oaep())
+    except ValueError:
+        raise InputError("Could not decrypt. Check the RSA private key and ciphertext.") from None
 
 
 def public_operation(op: str, data: bytes, pem: str, signature: str = "") -> dict:
@@ -137,25 +167,22 @@ def public_operation(op: str, data: bytes, pem: str, signature: str = "") -> dic
             return {"match": True}
         except InvalidSignature:
             return {"match": False}
-    if op not in ("encrypt", "decrypt"):
-        raise ValueError("Unknown operation.")
-    key = load_key(pem, "rsa", op == "decrypt")
-    scheme = padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+    if op == "decrypt":
+        try:
+            return {"text": rsa_decrypt(data, pem).decode()}
+        except UnicodeDecodeError:
+            raise InputError("This is a binary file. Open it with the RSA CLI.") from None
     if op == "encrypt":
+        key = load_key(pem, "rsa", False)
         maximum = (key.key_size + 7) // 8 - 66
         if len(data) > maximum:
-            raise ValueError(
+            raise InputError(
                 f"This key supports up to {maximum} bytes with OAEP. Use AES for longer messages."
             )
-        return {"text": encode(key.encrypt(data, scheme))}
-    try:
-        return {"text": key.decrypt(decode(data.decode()), scheme).decode()}
-    except ValueError:
-        raise ValueError("Could not decrypt. Check the RSA private key and ciphertext.") from None
+        return {"text": encode(key.encrypt(data, _oaep()))}
+    raise InputError("Unknown operation.")
 
 
 def import_pair(kind: str, password: str, data: str) -> dict:
     pem = unseal(decode(data), password).decode()
-    key = load_key(pem, kind, True)
-    public = key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
-    return {"private": pem, "public": public.decode()}
+    return _serialize_pair(load_key(pem, kind, True))

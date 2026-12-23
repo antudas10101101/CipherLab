@@ -339,7 +339,9 @@ export function Classical() {
                 spellCheck={false}
                 id="source"
                 placeholder="Type your message…"
-                maxLength={limit}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
                 value={input}
                 onChange={(e) => type(e.target.value)}
               />

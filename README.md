@@ -2,6 +2,8 @@
 
 A local cryptography studio with an interactive browser interface and a Linux CLI. Step through a historical cipher, sign a message or follow an encrypted packet from sender to receiver.
 
+Version 1.0.1 includes [the test and security review](AUDIT.md). Use sample data on a trusted computer.
+
 ## Run on Linux Mint
 
 You need Python 3.11 or newer with venv support. From the project folder run
@@ -10,13 +12,22 @@ You need Python 3.11 or newer with venv support. From the project folder run
 bash cipherlab.sh
 ```
 
-On first launch the script creates a project-local Python environment and downloads the required packages. The compiled browser app, icons and fonts are included. Subsequent runs work offline. Node.js is only needed to rebuild the interface.
+On first launch the script creates a project-local Python environment and installs the pinned, hash-checked wheels in `requirements.lock`. The compiled browser app, icons and fonts are included. Subsequent runs work offline until the dependency lock changes. Node.js is only needed to rebuild the interface.
 
 - Open [127.0.0.1:8765](http://127.0.0.1:8765/) if your browser doesn't open automatically.
 - Stop the server with **Ctrl+C** in the terminal.
 - If Python reports missing venv support, run `sudo apt install python3-venv` and start the launcher again.
 - If the port is taken, use `bash cipherlab.sh serve --port 8766`.
 - On a shared computer, review the [security notes](SECURITY.md) before entering any data.
+
+To update an existing Git checkout, stop the server, back up your notebook, then run these commands from the project folder.
+
+```bash
+git pull --ff-only
+./cipherlab.sh
+```
+
+Version 1.0.1 reads the original encrypted files, notes and private-key backups. If you use `CIPHERLAB_HOME`, choose a directory you own with write access restricted to your account.
 
 ## Try it in three minutes
 
@@ -70,7 +81,9 @@ cmp demo.txt restored.txt
 ./cipherlab.sh rsa-decrypt bob.private.clab message.b64 recovered.txt
 ```
 
-With a generated 3072-bit RSA key, the text limit is 318 UTF-8 bytes. Use file encryption for larger inputs. Keep private keys and passphrases separate from the repository. Demo files may contain plaintext.
+Generated 3072-bit RSA keys support messages up to 318 bytes. The browser handles UTF-8 text. The RSA CLI also preserves binary files. Use file encryption for larger inputs. Keep private keys and passphrases separate from the repository. Demo files may contain plaintext.
+
+The classical tools accept up to 2,000 characters, or 4,000 when decrypting Playfair. Standard input uses UTF-8. Piped classical output preserves line endings. Signing and file encryption read up to 16 MiB. The CLI hash command streams larger files. Commands that request a passphrase require a terminal with hidden input.
 
 ## Development
 
@@ -103,14 +116,17 @@ bash cipherlab.sh --version
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-For the optional browser checks, install Playwright separately in the project environment. The test starts its own server on a temporary port, uses an isolated notebook and cleans up after itself.
+For optional browser checks, install Playwright in a separate environment. The test starts its own server on a temporary port, uses an isolated notebook and cleans up after itself.
 
 ```bash
-.venv/bin/python -m pip install playwright
-.venv/bin/python -m playwright install chromium
-.venv/bin/python tests/browser_smoke.py
+python3 -m venv .venv-browser
+.venv-browser/bin/python -m pip install playwright
+.venv-browser/bin/python -m playwright install chromium firefox webkit
+CHECK_LARGE_FILES=1 .venv-browser/bin/python tests/browser_smoke.py
+BROWSER=firefox .venv-browser/bin/python tests/browser_smoke.py
+BROWSER=webkit .venv-browser/bin/python tests/browser_smoke.py
 ```
 
-The browser checks cover all ten screens, five viewport widths, the key and file download workflows, tamper rejection, search and theme controls. The Chromium executable can also be selected with `CHROMIUM_PATH`.
+The browser checks cover all ten screens, five viewport widths, key and file downloads, tamper rejection, search and theme controls. You can set `CHROMIUM_PATH`, `FIREFOX_PATH` or `WEBKIT_PATH` to select an executable. Set `AXE_PATH` to a local copy of `axe.min.js` to scan both themes.
 
 See [security and file formats](SECURITY.md) and [third-party notices](cipherlab/static/notices.txt).

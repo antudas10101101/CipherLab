@@ -16,10 +16,16 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, classic, crypto, notes
+from . import InputError, __version__, classic, crypto, notes
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 BODY_LIMIT = 24 * 1024 * 1024
+REQUEST_LIMITS = {
+    "/api/hash": BODY_LIMIT,
+    "/api/aes": BODY_LIMIT,
+    "/api/notes": 768 * 1024,
+    "/api/public": 1536 * 1024,
+}
 
 
 def error(message, status=400):
@@ -34,9 +40,14 @@ async def validation_error(request, exc):
 
 @app.exception_handler(ValueError)
 async def user_error(request, exc):
-    if type(exc) is ValueError:
+    if isinstance(exc, InputError):
         return error(str(exc))
     return error("Invalid data or text encoding.")
+
+
+@app.exception_handler(notes.NotebookUnavailable)
+async def unavailable(request, exc):
+    return error("Cannot access the notebook. Check the directory and file permissions.", 503)
 
 
 @app.exception_handler(UnsupportedAlgorithm)
@@ -44,8 +55,7 @@ async def unsupported(request, exc):
     return error("This operation needs a newer cryptography or OpenSSL build.")
 
 
-@app.middleware("http")
-async def local_only(request: Request, call_next):
+def check_request(request: Request):
     host = request.headers.get("host", "")
     if (
         not request.client
@@ -60,9 +70,8 @@ async def local_only(request: Request, call_next):
     if request.method == "POST":
         size = request.headers.get("content-length", "")
         if (
-            not size.isdigit()
-            or len(size) > 10
-            or int(size) > BODY_LIMIT
+            not re.fullmatch(r"[0-9]{1,10}", size)
+            or int(size) > REQUEST_LIMITS.get(request.url.path, 64 * 1024)
             or "transfer-encoding" in request.headers
         ):
             return error("Invalid request length.", 413)
@@ -71,12 +80,21 @@ async def local_only(request: Request, call_next):
             or request.headers.get("x-cipherlab") != "1"
         ):
             return error("Expected a CipherLab JSON request.", 415)
-    response = await call_next(request)
+    return None
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    response = check_request(request)
+    if response is None:
+        response = await call_next(request)
     response.headers.update(
         {
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+            "img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'none'; object-src 'none'",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
             "Cross-Origin-Resource-Policy": "same-origin",
@@ -87,7 +105,7 @@ async def local_only(request: Request, call_next):
 
 
 class Form(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
 
 class Classic(Form):
@@ -100,7 +118,7 @@ class Classic(Form):
 @app.post("/api/classic")
 def transform(form: Classic):
     if len(form.text) > 2000 and not (form.algorithm == "playfair" and form.decrypt):
-        raise ValueError("Use up to 2,000 input characters.")
+        raise InputError("Use up to 2,000 input characters.")
     return classic.transform(**form.model_dump())
 
 
@@ -111,7 +129,7 @@ class Payload(Form):
     def raw(self, extra=0):
         data = crypto.decode(self.data) if self.binary else self.data.encode()
         if len(data) > crypto.LIMIT + extra:
-            raise ValueError("The maximum data size is 16 MiB.")
+            raise InputError("The maximum data size is 16 MiB.")
         return data
 
 
@@ -125,7 +143,7 @@ def aes(form: Envelope):
     if form.decrypt:
         raw = form.raw(crypto.OVERHEAD) if form.binary else crypto.decode(form.data)
         if len(raw) > crypto.LIMIT + crypto.OVERHEAD:
-            raise ValueError("The maximum data size is 16 MiB.")
+            raise InputError("The maximum data size is 16 MiB.")
         opened = crypto.unseal(raw, form.password)
         return {"text": crypto.encode(opened) if form.binary else opened.decode()}
     return {"text": crypto.encode(crypto.seal(form.raw(), form.password))}
@@ -161,6 +179,15 @@ class Kind(Form):
 @app.post("/api/keys")
 def keys(form: Kind):
     return crypto.keypair(form.kind)
+
+
+class PublicKey(Kind):
+    pem: str = Field(max_length=8192)
+
+
+@app.post("/api/export-public")
+def export_public(form: PublicKey):
+    return {"text": crypto.export_public(form.kind, form.pem)}
 
 
 class ImportedKey(Kind):

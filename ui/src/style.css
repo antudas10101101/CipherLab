@@ -18,12 +18,12 @@
   --text: #1b1d21;
   --ink: #383b42;
   --sub: #626773;
-  --faint: #767b84;
+  --faint: #676c75;
   --line: #e1e3e7;
   --field: #fafafb;
   --muted: #f2f3f5;
   --accent: #fa6127;
-  --rust: #cb410e;
+  --rust: #b93a0d;
   --peach: #fff0e9;
   --orangeLine: #ffbca1;
   --green: #177c55;
@@ -105,9 +105,8 @@ button {
   font-size: 13px;
   font-weight: 550;
   padding: 0;
+  /* Switch text and background together so contrast holds during theme changes. */
   transition:
-    background 0.16s,
-    color 0.16s,
     border-color 0.16s,
     box-shadow 0.16s;
 }
@@ -1607,7 +1606,14 @@ dialog .wheel {
     min-width: auto;
     padding: 7px;
   }
-  .search span,
+  .search span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
   kbd,
   .topRight .divider {
     display: none;

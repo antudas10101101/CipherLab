@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CheckCircle,
   FileLock2,
@@ -23,10 +23,31 @@ export function Notes() {
     [open, unlock] = useState(false),
     [notice, setNotice] = useState(''),
     task = useTask()
+  const lockVersion = useRef(0)
   const reload = async () => setList(await api<Entry[]>('notes'))
   useEffect(() => {
     task.run(reload)
   }, [])
+  useEffect(() => {
+    if (!id) return
+    const lock = () => {
+      lockVersion.current++
+      unlock(false)
+      setText('')
+      pwd('')
+    }
+    const visibility = () => {
+      if (document.hidden) lock()
+    }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', lock)
+    const timer = open ? window.setTimeout(lock, 5 * 60 * 1000) : undefined
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', lock)
+    }
+  }, [id, open])
   function reset(next = 0) {
     unlock(false)
     setText('')
@@ -42,8 +63,11 @@ export function Notes() {
   }
   async function act(op: 'save' | 'open' | 'delete') {
     setNotice('')
+    if (op === 'save' && Array.from(text).length > 50000)
+      throw new Error('Use up to 50,000 characters per note.')
     if (op === 'save' && password !== check) throw new Error('Passphrases must match.')
     if (op === 'delete' && !window.confirm('Permanently remove note #' + id + '?')) return
+    const version = lockVersion.current
     const response = await api<{ text: string; id: number }>('notes', {
       op,
       id,
@@ -51,6 +75,7 @@ export function Notes() {
       password,
     })
     if (op === 'open') {
+      if (version !== lockVersion.current || document.hidden) return
       setText(response.text)
       unlock(true)
       pwd('')
@@ -85,7 +110,8 @@ export function Notes() {
             <label>
               Note contents
               <textarea
-                maxLength={50000}
+                autoCapitalize="none"
+                autoCorrect="off"
                 disabled={task.busy}
                 className="long"
                 spellCheck={false}
@@ -156,6 +182,7 @@ export function Notes() {
           )}
           <Alert>{task.error}</Alert>
           <Alert success>{notice}</Alert>
+          {open && <small>This note locks after five minutes or when you hide this tab.</small>}
           {!id && (
             <small>
               Unsaved drafts are lost when you leave this tool. Forgotten passphrases cannot be

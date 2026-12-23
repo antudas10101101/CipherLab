@@ -99,6 +99,10 @@ export function Channel() {
           <label>
             Plaintext
             <textarea
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="off"
               value={input}
               disabled={task.busy}
               maxLength={1000}

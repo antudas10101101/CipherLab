@@ -229,10 +229,13 @@ function App() {
         .catch(() => online(''))
     status()
     const timer = setInterval(status, 30000)
+    const clearKeys = () => setKeys(emptyKeys)
+    window.addEventListener('pagehide', clearKeys)
     window.addEventListener('keydown', keys)
     window.addEventListener('hashchange', sync)
     return () => {
       clearInterval(timer)
+      window.removeEventListener('pagehide', clearKeys)
       window.removeEventListener('keydown', keys)
       window.removeEventListener('hashchange', sync)
     }
@@ -358,7 +361,12 @@ function App() {
             </div>
           </div>
           <div className="topRight">
-            <button className="search" onClick={() => set('search')} aria-label="Search tools">
+            <button
+              className="search"
+              onClick={() => set('search')}
+              title="Search tools"
+              aria-keyshortcuts="Control+k Meta+k"
+            >
               <Search size={16} />
               <span>Search tools</span>
               <kbd>Ctrl K</kbd>
@@ -367,7 +375,7 @@ function App() {
             <button
               className="plain local"
               onClick={() => set('info')}
-              aria-label="Local session details"
+              aria-label={(version ? 'Local only' : 'Offline') + ' — session details'}
             >
               <i className={version ? 'online' : ''} />
               <span>{version ? 'Local only' : 'Offline'}</span>

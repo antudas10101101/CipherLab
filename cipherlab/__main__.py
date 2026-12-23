@@ -7,20 +7,36 @@ import json
 import os
 import socket
 import sys
+import warnings
 import webbrowser
 from pathlib import Path
 from threading import Timer
+
+from cryptography.exceptions import UnsupportedAlgorithm
 
 from . import __version__, classic, crypto
 
 
 def passphrase(create=False):
-    secret = getpass.getpass("Passphrase: ")
-    if create and not hmac.compare_digest(
-        secret.encode(), getpass.getpass("Confirm passphrase: ").encode()
-    ):
-        raise ValueError("Passphrases don't match.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            secret = getpass.getpass("Passphrase: ")
+            if create and not hmac.compare_digest(
+                secret.encode(), getpass.getpass("Confirm passphrase: ").encode()
+            ):
+                raise ValueError("Passphrases don't match.")
+        except getpass.GetPassWarning:
+            raise ValueError("Use an interactive terminal with hidden passphrase input.") from None
     return secret
+
+
+def read_limited(path: Path, limit: int) -> bytes:
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"Input exceeds the {limit:,} byte limit.")
+    return data
 
 
 def write_new(path: Path, data: bytes):
@@ -90,10 +106,17 @@ def run(a):
             finally:
                 timer.cancel()
     elif a.cmd == "classic":
-        result = classic.transform(
-            a.algorithm, a.text if a.text is not None else sys.stdin.read(), a.key, a.decrypt
-        )
-        print(json.dumps(result, ensure_ascii=False, indent=2) if a.trace else result["text"])
+        text = a.text if a.text is not None else sys.stdin.buffer.read(16001).decode("utf-8")
+        limit = 4000 if a.algorithm == "playfair" and a.decrypt else 2000
+        if len(text) > limit:
+            raise ValueError(f"Use up to {limit:,} input characters.")
+        result = classic.transform(a.algorithm, text, a.key, a.decrypt)
+        if a.trace:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            sys.stdout.write(result["text"])
+            if sys.stdout.isatty() and not result["text"].endswith("\n"):
+                print()
     elif a.cmd == "hash":
         import hashlib
 
@@ -109,11 +132,8 @@ def run(a):
         print(crypto.make_password(a.length))
     elif a.cmd in ("seal", "open"):
         encrypt = a.cmd == "seal"
-        if a.input.stat().st_size > crypto.LIMIT + (0 if encrypt else crypto.OVERHEAD):
-            raise ValueError("File exceeds the 16 MiB limit.")
-        result = (crypto.seal if encrypt else crypto.unseal)(
-            a.input.read_bytes(), passphrase(encrypt)
-        )
+        data = read_limited(a.input, crypto.LIMIT + (0 if encrypt else crypto.OVERHEAD))
+        result = (crypto.seal if encrypt else crypto.unseal)(data, passphrase(encrypt))
         write_new(a.output, result)
     elif a.cmd == "keygen":
         pair = crypto.keypair(a.kind)
@@ -125,11 +145,15 @@ def run(a):
         print(private, public, sep="\n")
     else:
         op = a.cmd.removeprefix("rsa-")
-        pem = a.key.read_bytes()
+        pem = read_limited(a.key, 16384)
+        data = read_limited(a.input, 1024 if op in ("encrypt", "decrypt") else crypto.LIMIT)
         if op in ("sign", "decrypt"):
             pem = crypto.unseal(pem, passphrase())
-        signature = a.signature.read_text() if op == "verify" else ""
-        result = crypto.public_operation(op, a.input.read_bytes(), pem.decode(), signature)
+        if op == "decrypt":
+            write_new(a.output, crypto.rsa_decrypt(data, pem.decode()))
+            return
+        signature = read_limited(a.signature, 512).decode("ascii") if op == "verify" else ""
+        result = crypto.public_operation(op, data, pem.decode(), signature)
         if op == "verify":
             if not result["match"]:
                 raise ValueError("Signature is invalid.")
@@ -143,6 +167,8 @@ def main():
         run(parser().parse_args())
     except (ValueError, OSError, EOFError) as error:
         sys.exit(f"CipherLab: {error}")
+    except UnsupportedAlgorithm:
+        sys.exit("CipherLab: Unsupported key or cryptography library.")
     except KeyboardInterrupt:
         sys.exit(130)
 
